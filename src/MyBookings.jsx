@@ -1,6 +1,8 @@
 import {useEffect, useState} from 'react';
 
 const WEEKDAYS = ['Chủ Nhật', 'Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy'];
+const CURRENT_OWNER = 'Nam';
+const COLLEAGUES = ['Hà', 'Linh', 'Minh'];
 
 function formatDate(isoDate) {
   const [year, month, day] = isoDate.split('-').map(Number);
@@ -9,6 +11,12 @@ function formatDate(isoDate) {
   const dd = String(day).padStart(2, '0');
   const mm = String(month).padStart(2, '0');
   return `${weekday}, ${dd}/${mm}`;
+}
+
+function hasBookingStarted(isoDate, startTime) {
+  const [year, month, day] = isoDate.split('-').map(Number);
+  const [hour, minute] = startTime.split(':').map(Number);
+  return new Date(year, month - 1, day, hour, minute) <= new Date();
 }
 
 export default function MyBookings({onBookRoom}) {
@@ -22,6 +30,11 @@ export default function MyBookings({onBookRoom}) {
   const [editStartTime, setEditStartTime] = useState('');
   const [editEndTime, setEditEndTime] = useState('');
   const [editError, setEditError] = useState('');
+  const [transferringId, setTransferringId] = useState(null);
+  const [transferTarget, setTransferTarget] = useState(COLLEAGUES[0]);
+  const [transferringBusyId, setTransferringBusyId] = useState(null);
+  const [transferError, setTransferError] = useState('');
+  const [successMessage, setSuccessMessage] = useState('');
 
   useEffect(() => {
     let active = true;
@@ -67,10 +80,51 @@ export default function MyBookings({onBookRoom}) {
 
   const startEditing = (booking) => {
     setConfirmingId(null);
+    setTransferringId(null);
+    setTransferError('');
     setEditingId(booking.id);
     setEditStartTime(booking.startTime);
     setEditEndTime(booking.endTime);
     setEditError('');
+  };
+
+  const startTransferring = (booking) => {
+    setConfirmingId(null);
+    setEditingId(null);
+    setEditError('');
+    setTransferringId(booking.id);
+    setTransferTarget(COLLEAGUES[0]);
+    setTransferError('');
+  };
+
+  const cancelTransferring = () => {
+    setTransferringId(null);
+    setTransferError('');
+  };
+
+  const confirmTransfer = async (event, id) => {
+    event.preventDefault();
+    setTransferringBusyId(id);
+    setTransferError('');
+    setSuccessMessage('');
+    try {
+      const response = await fetch(`/api/bookings/${id}/transfer`, {
+        method: 'PATCH',
+        headers: {'content-type': 'application/json'},
+        body: JSON.stringify({currentOwner: CURRENT_OWNER, targetOwner: transferTarget}),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(result.error || 'Không thể chuyển lịch');
+      }
+      setBookings((prev) => prev.filter((item) => item.id !== id));
+      setTransferringId(null);
+      setSuccessMessage(`Đã chuyển lịch cho ${transferTarget}`);
+    } catch (err) {
+      setTransferError(err.message);
+    } finally {
+      setTransferringBusyId(null);
+    }
   };
 
   const cancelEditing = () => {
@@ -119,6 +173,7 @@ export default function MyBookings({onBookRoom}) {
 
   return (
     <section className="my-bookings">
+      {successMessage && <p className="success-text">{successMessage}</p>}
       {error && <p className="error-text">{error}</p>}
       {bookings.length === 0 ? (
         <div className="empty-state">
@@ -132,6 +187,8 @@ export default function MyBookings({onBookRoom}) {
           {bookings.map((booking) => {
             const isEditing = editingId === booking.id;
             const isConfirming = confirmingId === booking.id;
+            const isTransferring = transferringId === booking.id;
+            const isStarted = hasBookingStarted(booking.date, booking.startTime);
 
             return (
               <article key={booking.id} className="booking-card">
@@ -141,6 +198,7 @@ export default function MyBookings({onBookRoom}) {
                     <p className="booking-room">{booking.roomName}</p>
                     <p className="booking-time">
                       {formatDate(booking.date)} · {booking.startTime}–{booking.endTime}
+                      {isStarted && <span className="booking-started-tag"> · Đã bắt đầu</span>}
                     </p>
                   </div>
                   <div className="booking-actions">
@@ -164,8 +222,18 @@ export default function MyBookings({onBookRoom}) {
                         </button>
                       </>
                     ) : (
-                      !isEditing && (
+                      !isEditing &&
+                      !isTransferring && (
                         <>
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            disabled={isStarted}
+                            title={isStarted ? 'Không thể chuyển lịch đã bắt đầu' : undefined}
+                            onClick={() => startTransferring(booking)}
+                          >
+                            Chuyển lịch
+                          </button>
                           <button
                             type="button"
                             className="btn-secondary"
@@ -179,6 +247,8 @@ export default function MyBookings({onBookRoom}) {
                             onClick={() => {
                               setEditingId(null);
                               setEditError('');
+                              setTransferringId(null);
+                              setTransferError('');
                               setConfirmingId(booking.id);
                             }}
                           >
@@ -189,6 +259,43 @@ export default function MyBookings({onBookRoom}) {
                     )}
                   </div>
                 </div>
+                {isTransferring && (
+                  <form className="booking-transfer-form" onSubmit={(event) => confirmTransfer(event, booking.id)}>
+                    <label>
+                      Chuyển cho
+                      <select
+                        value={transferTarget}
+                        onChange={(event) => {
+                          setTransferTarget(event.target.value);
+                          setTransferError('');
+                        }}
+                      >
+                        {COLLEAGUES.map((colleague) => (
+                          <option key={colleague} value={colleague}>
+                            {colleague}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <p className="transfer-confirm-text">
+                      Bạn có chắc muốn chuyển lịch này cho <strong>{transferTarget}</strong>?
+                    </p>
+                    {transferError && <p className="booking-edit-error">{transferError}</p>}
+                    <div className="booking-edit-actions">
+                      <button type="submit" className="btn-primary" disabled={transferringBusyId === booking.id}>
+                        Chắc chắn chuyển
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        disabled={transferringBusyId === booking.id}
+                        onClick={cancelTransferring}
+                      >
+                        Giữ lại
+                      </button>
+                    </div>
+                  </form>
+                )}
                 {isEditing && (
                   <form className="booking-edit-form" onSubmit={(event) => saveTimeChange(event, booking.id)}>
                     <div className="booking-edit-fields">

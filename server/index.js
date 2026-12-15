@@ -12,6 +12,15 @@ const readJson = async (request) => {
   return JSON.parse(raw);
 };
 
+const ALLOWED_COLLEAGUES = ['Hà', 'Linh', 'Minh'];
+
+const hasBookingStarted = (date, startTime) => {
+  const [year, month, day] = date.split('-').map(Number);
+  const [hour, minute] = startTime.split(':').map(Number);
+  const bookingStart = new Date(year, month - 1, day, hour, minute);
+  return bookingStart <= new Date();
+};
+
 const BOOKING_SELECT = `
   SELECT b.id, b.room_id AS roomId, r.name AS roomName, b.owner, b.title,
          b.date, b.start_time AS startTime, b.end_time AS endTime
@@ -101,6 +110,67 @@ createServer(async (request, response) => {
       const inserted = db
         .prepare('INSERT INTO bookings (room_id, owner, title, date, start_time, end_time) VALUES (?, ?, ?, ?, ?, ?)')
         .run(existing.room_id, existing.owner, existing.title, existing.date, startTime, endTime);
+      newId = Number(inserted.lastInsertRowid);
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+    const booking = db.prepare(`${BOOKING_SELECT} WHERE b.id = ?`).get(newId);
+    return send(response, 200, {ok: true, booking});
+  }
+  const transferMatch = url.pathname.match(/^\/api\/bookings\/(\d+)\/transfer$/);
+  if (request.method === 'PATCH' && transferMatch) {
+    const id = Number(transferMatch[1]);
+    let body;
+    try {
+      body = await readJson(request);
+    } catch {
+      return send(response, 400, {error: 'Thông tin chưa hợp lệ'});
+    }
+    const {currentOwner, targetOwner} = body || {};
+    if (!currentOwner || !targetOwner) {
+      return send(response, 400, {error: 'Thông tin chưa hợp lệ'});
+    }
+    if (!ALLOWED_COLLEAGUES.includes(targetOwner)) {
+      return send(response, 400, {error: 'Đồng nghiệp được chọn không hợp lệ'});
+    }
+    if (targetOwner === currentOwner) {
+      return send(response, 400, {error: 'Không thể chuyển lịch cho chính mình'});
+    }
+    const existing = db
+      .prepare('SELECT id, room_id, owner, title, date, start_time, end_time FROM bookings WHERE id = ? AND cancelled_at IS NULL')
+      .get(id);
+    if (!existing) {
+      return send(response, 404, {error: 'Không tìm thấy lịch đặt hoặc lịch đã bị hủy'});
+    }
+    if (existing.owner !== currentOwner) {
+      return send(response, 403, {error: 'Bạn chỉ được chuyển lịch của chính mình'});
+    }
+    if (hasBookingStarted(existing.date, existing.start_time)) {
+      return send(response, 409, {error: 'Không thể chuyển lịch đã bắt đầu'});
+    }
+    const recipientClash = db
+      .prepare(
+        'SELECT id FROM bookings WHERE owner = ? AND date = ? AND cancelled_at IS NULL AND id != ? AND start_time < ? AND end_time > ?',
+      )
+      .get(targetOwner, existing.date, id, existing.end_time, existing.start_time);
+    if (recipientClash) {
+      return send(response, 409, {error: 'Đồng nghiệp này đã có lịch họp trong khung giờ này'});
+    }
+    let newId;
+    db.exec('BEGIN');
+    try {
+      const updated = db
+        .prepare('UPDATE bookings SET cancelled_at = ? WHERE id = ? AND cancelled_at IS NULL')
+        .run(new Date().toISOString(), id);
+      if (updated.changes === 0) {
+        db.exec('ROLLBACK');
+        return send(response, 404, {error: 'Không tìm thấy lịch đặt hoặc lịch đã bị hủy'});
+      }
+      const inserted = db
+        .prepare('INSERT INTO bookings (room_id, owner, title, date, start_time, end_time) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(existing.room_id, targetOwner, existing.title, existing.date, existing.start_time, existing.end_time);
       newId = Number(inserted.lastInsertRowid);
       db.exec('COMMIT');
     } catch (err) {
